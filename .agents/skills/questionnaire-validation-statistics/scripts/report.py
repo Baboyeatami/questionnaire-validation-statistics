@@ -88,10 +88,12 @@ def validate(spec):
     for objective in spec["objectives"]:
         if not isinstance(objective, dict) or not {
             "title", "tables", "interpretation"
-        } <= objective.keys() <= {"title", "tables", "figures", "interpretation"}:
+        } <= objective.keys() <= {"title", "tables", "figures", "interpretation", "source"}:
             raise ValueError("Each objective needs a title, tables, and interpretation")
         lines([objective["title"]], "objective title")
         lines(objective["interpretation"], "interpretation")
+        if "source" in objective:
+            lines([objective["source"]], "objective source")
         validate_tables(objective["tables"], "objective tables", required=True)
         figures = objective.get("figures", [])
         if not isinstance(figures, list):
@@ -198,6 +200,8 @@ def generate(spec, content_dir):
     tables(spec.get("findings", []))
     for objective in spec.get("objectives", []):
         document.add_paragraph(objective["title"], style="Heading 2")
+        if "source" in objective:
+            document.add_paragraph(f"Source: {objective['source']}", style="Report Table Text")
         tables(objective["tables"])
         for figure in objective.get("figures", []):
             figure_number += 1

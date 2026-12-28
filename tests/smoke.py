@@ -1,6 +1,9 @@
 """Exercise the public commands with synthetic inputs and independent answers."""
 
+import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -171,4 +174,135 @@ with TemporaryDirectory() as work:
     )
     assert failed.returncode != 0 and not unsafe_output.exists()
 
-print("Synthetic jamovi, CVI, figures, and Word smoke checks passed.")
+    if shutil.which("jupyter") or os.environ.get("JUPYTER"):
+        fallback = work / "fallback"
+        fallback.mkdir()
+        (fallback / "fallback.csv").write_text(
+            "arm,A\nControl,1\nProgram,3\n", encoding="utf-8"
+        )
+        notebook_code = """import csv
+import json
+import struct
+import zlib
+from pathlib import Path
+
+rows = list(csv.DictReader(Path("fallback.csv").open(encoding="utf-8")))
+values = [float(row["A"]) for row in rows if row["A"]]
+mean = sum(values) / len(values)
+Path("fallback-results.json").write_text(
+    json.dumps({"n": len(values), "mean": mean}), encoding="utf-8"
+)
+
+def chunk(kind, data):
+    return (
+        struct.pack(">I", len(data)) + kind + data
+        + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    )
+
+pixels = b"".join(b"\\x00" + b"\\x33\\x66\\xcc" * 8 for _ in range(6))
+png = (
+    b"\\x89PNG\\r\\n\\x1a\\n"
+    + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 6, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(pixels))
+    + chunk(b"IEND", b"")
+)
+Path("fallback-figures").mkdir(exist_ok=True)
+Path("fallback-figures/counts.png").write_bytes(png)
+print(f"mean={mean}")
+"""
+        notebook = fallback / "analysis.ipynb"
+        notebook.write_text(json.dumps({
+            "cells": [{
+                "cell_type": "code", "execution_count": 99, "id": "fallback-cell-1",
+                "metadata": {}, "outputs": [{
+                    "name": "stdout", "output_type": "stream", "text": ["STALE\\n"]
+                }],
+                "source": notebook_code,
+            }],
+            "metadata": {
+                "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+                "language_info": {"name": "python"},
+            },
+            "nbformat": 4, "nbformat_minor": 5,
+        }), encoding="utf-8")
+        executed = fallback / "analysis.executed.ipynb"
+        evidence_path = fallback / "analysis.evidence.json"
+        run(
+            sys.executable, SCRIPTS / "run_notebook.py", notebook, executed, evidence_path,
+            "--reason", "Installed jmv lacks the synthetic demonstration method",
+        )
+        evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+        assert evidence["status"] == "executed"
+        assert evidence["jamovi_gap"] == "Installed jmv lacks the synthetic demonstration method"
+        assert evidence["code_cells"] == evidence["executed_cells"] == 1
+        assert evidence["notebook"] == "analysis.ipynb"
+        assert evidence["executed_notebook"] == "analysis.executed.ipynb"
+        assert len(evidence["notebook_sha256"]) == len(evidence["executed_notebook_sha256"]) == 64
+        assert evidence["executed_notebook_sha256"] == hashlib.sha256(executed.read_bytes()).hexdigest()
+        assert evidence["language"] == "python" and evidence["language_version"]
+        assert evidence["warnings"] == []
+        executed_notebook = json.loads(executed.read_text(encoding="utf-8"))
+        outputs = executed_notebook["cells"][0]["outputs"]
+        assert any("mean=2.0" in "".join(item.get("text", [])) for item in outputs)
+        assert all("STALE" not in str(item) for item in outputs)
+        results = json.loads((fallback / "fallback-results.json").read_text(encoding="utf-8"))
+        assert results == {"n": 2, "mean": 2.0}
+        assert (fallback / "fallback-figures/counts.png").read_bytes().startswith(
+            b"\x89PNG\r\n\x1a\n"
+        )
+        repeated_notebook = subprocess.run(
+            [sys.executable, SCRIPTS / "run_notebook.py", notebook, executed, evidence_path,
+             "--reason", "duplicate"],
+            check=False, capture_output=True, text=True,
+        )
+        assert repeated_notebook.returncode != 0 and "Refusing to overwrite" in repeated_notebook.stderr
+
+        python_report = {
+            "kind": "statistics", "subject": "Synthetic Python fallback",
+            "scope": ["A fallback analysis was reviewed from an executed notebook."],
+            "objectives": [{
+                "title": "RQ1. Demonstrate reviewed Python output",
+                "source": "Python 3 in an executed Jupyter notebook; see analysis.executed.ipynb",
+                "tables": [{"caption": "Synthetic results", "columns": ["Statistic", "Value"],
+                            "rows": [["n", "2"], ["Mean", "2.0"]]}],
+                "figures": [{"file": "fallback-figures/counts.png", "caption": "Synthetic fallback figure",
+                             "alt_text": "A solid blue rectangle used only to test figure embedding."}],
+                "interpretation": ["Table I and Fig. 1 come from the reviewed notebook output."],
+            }],
+            "recommendation": ["Review the executed notebook before sign-off."],
+        }
+        python_content = fallback / "report-content.json"
+        python_content.write_text(json.dumps(python_report), encoding="utf-8")
+        python_docx = fallback / "report.docx"
+        run(sys.executable, SCRIPTS / "report.py", python_content, python_docx)
+        python_doc = Document(python_docx)
+        paragraphs = [p.text for p in python_doc.paragraphs]
+        assert "Source: Python 3 in an executed Jupyter notebook; see analysis.executed.ipynb" in paragraphs
+        assert "Fig. 1. Synthetic fallback figure" in paragraphs
+        assert len(python_doc.inline_shapes) == 1
+
+        bad_notebook = fallback / "failure.ipynb"
+        bad_notebook.write_text(json.dumps({
+            "cells": [{
+                "cell_type": "code", "execution_count": None, "id": "failure-cell-1",
+                "metadata": {}, "outputs": [], "source": "raise RuntimeError('synthetic failure')",
+            }],
+            "metadata": {
+                "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+            },
+            "nbformat": 4, "nbformat_minor": 5,
+        }), encoding="utf-8")
+        failed_output = fallback / "failure.executed.ipynb"
+        failed_evidence = fallback / "failure.evidence.json"
+        failed_notebook = subprocess.run(
+            [sys.executable, SCRIPTS / "run_notebook.py", bad_notebook, failed_output,
+             failed_evidence, "--reason", "synthetic test of failure handling"],
+            check=False, capture_output=True, text=True,
+        )
+        assert failed_notebook.returncode != 0 and "synthetic failure" in failed_notebook.stderr
+        assert not failed_output.exists() and not failed_evidence.exists()
+        assert not list(fallback.glob(".notebook-run-*"))
+    else:
+        print("Jupyter is not installed; skipped Python notebook fallback smoke check.")
+
+print("Synthetic jamovi, CVI, figures, notebook fallback, and Word smoke checks passed.")
