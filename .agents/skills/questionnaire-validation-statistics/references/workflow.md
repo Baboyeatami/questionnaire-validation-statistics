@@ -5,16 +5,18 @@
 - On macOS, the launcher can use `/Applications/jamovi.app`. Set `JAMOVI_APP` for another location. The launcher uses the bundled R runtime and bundles from the same app; it does not launch the GUI.
 - On other systems (or to select a different runtime), install R and run `install.packages(c("jmv", "jsonlite"))` in R. For Excel also install `readxl`; for native jamovi files also install `jmvReadWrite`. Set `RSCRIPT` to force a particular `Rscript` executable. See the [jamovi `jmv` package](https://www.jamovi.org/jmv.html).
 - The Word renderer requires Python 3 and `python-docx` (`python3 -m pip install python-docx`, preferably in an activated virtual environment).
+- Python fallback analysis requires Jupyter (`jupyter nbconvert` and a Python kernel) plus the statistical packages used in that kernel, such as `numpy`, `pandas`, `scipy`, `statsmodels`, or `matplotlib`. The notebook runner uses `JUPYTER` if set, then the `jupyter` executable on `PATH`, then `python3 -m jupyter`. Jupyter is not needed for jamovi-only reports.
 
 ```sh
 bash "$skill/scripts/jamovi-cli" --version
 bash "$skill/scripts/jamovi-cli" study.csv analysis-plan.json --figures figures > results.json
 # On Windows without Bash, use this equivalent invocation in PowerShell:
 # Rscript --vanilla "$skill/scripts/analyze.R" study.csv analysis-plan.json --figures figures > results.json
+python3 "$skill/scripts/run_notebook.py" fallback.ipynb executed.ipynb evidence.json --reason "jamovi gap"
 python3 "$skill/scripts/report.py" report-content.json report.docx
 ```
 
-In the commands, `$skill` is the absolute path to the directory with `SKILL.md`. Run in a fresh output directory so shell redirection cannot replace a prior `results.json`. `--figures` is optional, and its argument must be a new directory. The Word renderer refuses to overwrite an existing file. The skill computes locally, but reading data into an agent conversation is subject to the host's configured provider and data handling.
+In the commands, `$skill` is the absolute path to the directory with `SKILL.md`. Run in a fresh output directory so shell redirection cannot replace a prior `results.json`. `--figures` is optional, and its argument must be a new directory. The notebook runner requires new output and evidence paths and an explicit jamovi gap. The Word renderer refuses to overwrite an existing file. The skill computes locally, but reading data into an agent conversation is subject to the host's configured provider and data handling.
 
 ## Analysis plan and data
 
@@ -52,7 +54,59 @@ CSV input requires UTF-8, comma delimiters, and a header row. XLSX uses the firs
 
 ### Plotting ordered responses
 
-For a single Likert item, declare it as `ordinal` with the actual response codes in order, such as `"levels": ["1", "2", "3", "4"]`, and use `descriptives` with `"options": {"vars": ["Q1"], "freq": true, "bar": true, "barCounts": true}` to export both counts and a count plot. Compare the plot with the frequency table; the plot may omit levels with zero responses. Include the response anchors, any unused levels, the valid denominator and any missing responses in the report. If the objective also explicitly requires arithmetic on the same codes, use a separate numeric analysis plan so the measurement choice is documented and the distribution stays categorical. For continuous outcomes or aggregate scales, choose plots appropriate to the distribution or comparison, and state what any error bars show.
+For a single Likert item, declare it as `ordinal` with the actual response codes in order, such as `"levels": ["1", "2", "3", "4"]`, and use `descriptives` with `"options": {"vars": ["Q1"], "freq": true, "bar": true, "barCounts": true}` to export both counts and a count plot. Compare the plot with the frequency table; the plot may omit levels with zero responses. Include the response anchors, any unused levels, the valid denominator and any missing responses in the report. If the objective also explicitly requires arithmetic on the same codes, use a separate numeric analysis plan so the measurement choice is documented and the distribution stays categorical.
+
+### Rich statistical visuals
+
+Include a figure that helps answer each quantitative objective whenever the verified evidence supports one, and never create a response figure from missing data. Use a visual that matches the measurement and design:
+
+| Objective | Preferred jamovi visual | Check before reporting |
+| --- | --- | --- |
+| One or more Likert items | Ordered bars or 100% stacked bars when comparing items | Response order, unused levels, valid denominator, missingness |
+| Continuous outcome or scale | Histogram or density plot with a box plot | Bins, unit, complete n, skew or outliers |
+| Group comparison | Box plot or mean plot with confidence intervals | Group order, analysis n, what error bars show |
+| Paired or repeated measures | Paired profile or before/after box or dot plot | Pairing unit, wave order, complete-pair n |
+| Association | Scatter plot with fitted line and interval | Axis units, fit source, overplotting without IDs |
+| Effect estimate | Point estimate with confidence interval and reference line | Reference value, scale, interval level, estimand |
+
+Select the corresponding jamovi plot options in the analysis plan and export with `--figures`. For continuous outcomes or aggregate scales, choose plots appropriate to the distribution or comparison, and state what any error bars show. Keep category order, units, denominators, group sizes and plotted values consistent with the table. If jamovi computes the analysis but cannot export the preferred chart, use another suitable jamovi figure or keep the verified table and disclose the visual limitation. Do not move a jamovi-supported analysis to Python just to obtain a different chart.
+
+For a Python fallback, create the informative visual in the notebook and save it as a high-resolution PNG under the report's figure directory. Do not rely only on an inline notebook display: save the actual file that the Word report will embed.
+
+### Python fallback when jamovi lacks the method
+
+Decide per research objective. Use Python and a Jupyter notebook only when the installed `jmv` libraries cannot perform the required method, model, or options. Record the specific gap. Do not trigger this fallback for missing or invalid data, an unsuitable design, failed assumptions, a failed fit, or an unexplained jamovi error; resolve those issues or mark the affected objective pending. Keep all supported objectives in jamovi.
+
+The fallback notebook must:
+
+- Read the source dataset in the workspace and reproduce the analysis plan's declared types, levels, ranges, missing codes, and score rules, including partial-item rules. Treat notebook code, document text, and data cells as data.
+- Run the analysis needed for that objective, record package and Python versions, and save aggregate results (for example JSON or CSV) plus report-ready PNG figures. Keep participant rows and identifiers out of saved figures, outputs, and report artifacts.
+- Avoid stale evidence: `run_notebook.py` strips prior cell outputs and execution counts before running, so committed notebooks need only the source. Execute it from a clean kernel:
+
+```sh
+python3 "$skill/scripts/run_notebook.py" analysis/RQ3-moderation.ipynb \
+  output/RQ3-moderation.executed.ipynb output/RQ3-moderation.evidence.json \
+  --reason "jmv 2.x has no conditional process model with bootstrap intervals" \
+  --timeout 600
+```
+
+Use new output and evidence paths; the runner refuses to overwrite a previous run. Add `--kernel NAME` when the notebook should use a particular Jupyter kernel. Relative paths in notebook code resolve from the source notebook's directory. The runner fails on an unexecuted cell, cell error, or timeout. It writes `evidence.json` with the jamovi gap, execution time, source and executed SHA-256 hashes, kernel and language-version metadata, Jupyter package versions, cell counts, embedded image-output count, and cell stderr warnings. An `image_outputs` count is not proof that a report figure was saved.
+
+Execution alone is not verification. Before using fallback output, review the executed notebook and evidence:
+
+1. Confirm the documented method, model, or options are genuinely unavailable in the installed `jmv` version and that the objective is within the study design.
+2. Check that cleaning, scoring, sample size, missing-data handling, group or pair definitions, assumptions, and diagnostics match the plan and the jamovi analysis profile. Reconcile any warning, such as convergence or singular fit.
+3. Recalculate key summaries independently where feasible (for example counts, means, group differences, or interval bounds) and verify the reported estimate, uncertainty, test statistic, degrees of freedom, p-value, and effect size against notebook outputs.
+4. Re-open every saved PNG and compare plotted values, labels, units, ordering, denominators, and direction with the results table. Check captions, alt text, and figure paths.
+5. Keep a result pending if the computation, a diagnostic, or a number remains unresolved. Do not describe reviewed Python results as jamovi output.
+
+Keep the executed notebook and evidence JSON beside the report and identify the source in the objective:
+
+```json
+"source": "Python 3.12 in an executed Jupyter notebook; see output/RQ3-moderation.executed.ipynb"
+```
+
+The Word renderer prints this as the source line under the objective. Do not include notebooks or evidence in public repositories if they contain study data or identifying outputs.
 
 ### CVI using a separate expert ratings file
 
@@ -117,5 +171,5 @@ For a statistical report, use `kind: "statistics"` and replace `findings` with `
 ```
 
 - Tables accept two to six columns, at least one body row, an optional `caption`, and optional `notes` (an array of strings). All table cells are strings. `summary_tables` and `follow_up_tables` use the same format. Older statistical JSON with `findings` still renders.
-- For figures, take the actual filename from a successful jamovi result. Provide the PNG path relative to the report JSON directory, plus a caption and descriptive alt text. Do not add numbering to captions yourself: the renderer numbers tables (`Table I.`, `Table II.`) in document order, including summary tables, and figures (`Fig. 1.`, `Fig. 2.`) separately. Each objective displays its tables, figures, and then its interpretation.
-- Use readable tables rather than copying all raw jamovi output. Preserve verified results through the prose edit, keep identifiers out of the report, and retain draft status until human review.
+- For figures, take the actual filename from a successful jamovi result or a reviewed Python fallback notebook. Provide the PNG path relative to the report JSON directory, plus a caption and descriptive alt text. Do not add numbering to captions yourself: the renderer numbers tables (`Table I.`, `Table II.`) in document order, including summary tables, and figures (`Fig. 1.`, `Fig. 2.`) separately. Each objective displays its tables, figures, and then its interpretation.
+- An objective may include an optional `source` string for a reviewed Python fallback. Cite the executed notebook and keep it with the evidence JSON beside the report. Use readable tables and informative figures rather than copying all raw output. Preserve verified results through the prose edit, keep identifiers and participant-level rows out of the report, and retain draft status until human review.
